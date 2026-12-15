@@ -1,0 +1,195 @@
+
+name: COMPAS MLOps CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: Test and validate MLOps pipeline
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v9
+        with:
+          version: "0.12.10"
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install
+
+      - name: Install locked dependencies
+        run: uv sync --locked
+
+      - name: Run Ruff
+        run: uv run --locked ruff check src tests
+
+      - name: Run automated tests
+        run: uv run --locked python -m pytest -v
+
+      - name: Validate Docker Compose
+        run: docker compose config --quiet
+
+      - name: Build Docker images
+        run: docker compose build
+
+      - name: Start MLflow server
+        run: docker compose up -d --wait mlflow
+
+      - name: Execute complete MLOps pipeline
+        run: |
+          mkdir -p ci-results
+          docker compose run --no-deps -T \
+            --name compas-ci-pipeline pipeline \
+            2>&1 | tee ci-results/pipeline.log
+
+      - name: Verify MLflow experiments and models
+        env:
+          MLFLOW_TRACKING_URI: http://127.0.0.1:5000
+        run: |
+          uv run --locked python - <<'PY'
+          import math
+          import os
+
+          from mlflow.tracking import MlflowClient
+
+          client = MlflowClient()
+
+          experiment = client.get_experiment_by_name(
+              "compas-fairness-f1"
+          )
+
+          assert experiment is not None
+
+          runs = client.search_runs(
+              experiment_ids=[experiment.experiment_id]
+          )
+
+          assert len(runs) == 3
+
+          expected_names = {
+              "COMPAS Vendor Audit",
+              "Logistic Regression Baseline",
+              "Equalized Odds Mitigation",
+          }
+
+          actual_names = {
+              run.info.run_name for run in runs
+          }
+
+          assert actual_names == expected_names
+
+          runs_by_name = {
+              run.info.run_name: run for run in runs
+          }
+
+          required_metrics = [
+              "accuracy",
+              "equalized_odds_difference",
+              "african_american_group_size",
+              "african_american_selection_rate",
+              "african_american_tpr",
+              "african_american_fpr",
+              "caucasian_group_size",
+              "caucasian_selection_rate",
+              "caucasian_tpr",
+              "caucasian_fpr",
+          ]
+
+          for run in runs:
+              assert run.info.status == "FINISHED"
+
+              for metric in required_metrics:
+                  assert metric in run.data.metrics
+                  assert math.isfinite(
+                      run.data.metrics[metric]
+                  )
+
+              client.set_tag(
+                  run.info.run_id,
+                  "source_commit",
+                  os.environ["GITHUB_SHA"],
+              )
+
+              print(
+                  f"{run.info.run_name}: PASSED"
+              )
+
+          model_sources = {
+              "compas-logistic-regression":
+                  "Logistic Regression Baseline",
+              "compas-equalized-odds":
+                  "Equalized Odds Mitigation",
+          }
+
+          for name, source in model_sources.items():
+              model = client.get_model_version(
+                  name, "1"
+              )
+
+              assert model.status == "READY"
+
+              assert model.run_id == (
+                  runs_by_name[source].info.run_id
+              )
+
+              client.set_model_version_tag(
+                  name,
+                  "1",
+                  "source_commit",
+                  os.environ["GITHUB_SHA"],
+              )
+
+              print(f"{name} version 1: PASSED")
+
+          print("MLFLOW INTEGRATION CHECKS PASSED")
+          PY
+
+      - name: Collect experimental results
+        run: |
+          mkdir -p ci-results/comparison
+
+          docker cp \
+            compas-ci-pipeline:/app/artifacts/comparison/. \
+            ci-results/comparison/
+
+          echo "$GITHUB_SHA" > ci-results/commit.txt
+
+      - name: Upload experimental results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: compas-ci-results
+          path: ci-results/
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Display Docker status and logs
+        if: always()
+        run: |
+          docker compose ps -a
+          docker compose logs mlflow
+
+      - name: Clean up CI containers and volumes
+        if: always()
+        run: |
+          docker rm -f compas-ci-pipeline || true
+          docker compose down -v
