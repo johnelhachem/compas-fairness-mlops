@@ -1,0 +1,9 @@
+
+services:
+  mlflow:
+    build: !reset null
+    image: ghcr.io/johnelhachem/compas-fairness-mlops:latest
+
+  pipeline:
+    build: !reset null
+    image: ghcr.io/johnelhachem/compas-fairness-mlops:latest
