@@ -221,3 +221,14 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Project-specific files
+.venv/
+data/raw/
+data/processed/
+artifacts/
+mlruns/
+mlartifacts/
+mlflow.db
+*.joblib
+.env
