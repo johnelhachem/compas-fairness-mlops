@@ -1,9 +1,8 @@
 
-import matplotlib
-
-matplotlib.use("Agg")
-
 import matplotlib.pyplot as plt
+import pandas as pd
+
+plt.switch_backend("Agg")
 
 
 def calculate_compas_calibration(df):
@@ -88,3 +87,70 @@ def calculate_calibration_gap(calibration):
     ).abs()
 
     return rates
+
+
+def calculate_probability_calibration(
+    y_true, probabilities, sensitive
+):
+    df = pd.DataFrame({
+        "race": list(sensitive),
+        "actual": list(y_true),
+        "probability": list(probabilities),
+    })
+
+    # Create 10 equal-width probability bins
+    df["probability_bin"] = pd.cut(
+        df["probability"],
+        bins=[i / 10 for i in range(11)],
+        include_lowest=True,
+        labels=False,
+    )
+
+    calibration = (
+        df.groupby(["race", "probability_bin"])
+        .agg(
+            group_size=("actual", "count"),
+            mean_probability=("probability", "mean"),
+            observed_rate=("actual", "mean"),
+        )
+        .reset_index()
+    )
+
+    return calibration
+
+
+def plot_probability_calibration(
+    calibration, output_path
+):
+    fig, ax = plt.subplots(figsize=(9, 6))
+
+    ax.plot(
+        [0, 1],
+        [0, 1],
+        linestyle="--",
+        color="gray",
+        label="Perfect calibration",
+    )
+
+    for group, data in calibration.groupby("race"):
+        ax.plot(
+            data["mean_probability"],
+            data["observed_rate"],
+            marker="o",
+            linewidth=2,
+            label=group,
+        )
+
+    ax.set_title("Logistic Regression Calibration")
+    ax.set_xlabel("Mean Predicted Probability")
+    ax.set_ylabel("Observed Recidivism Rate")
+
+    ax.set_xlim(0, 1)
+    ax.set_ylim(0, 1)
+
+    ax.grid(alpha=0.3)
+    ax.legend()
+
+    fig.tight_layout()
+    fig.savefig(output_path, dpi=200)
+    plt.close(fig)
